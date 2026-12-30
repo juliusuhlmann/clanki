@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { db, libraryRunRank, saveLibraryRun, topLibraryRuns, type Card, type LibraryRun } from '../lib/db';
-  import { buildLibraryQueue, LIBRARY_LEARN_AHEAD_MS, previewIntervals, rate, Session, splitBlocks, totalToday, undoRate, type Grade } from '../lib/scheduler';
+  import { buildLibraryQueue, LIBRARY_LEARN_AHEAD_MS, LIBRARY_RUN_ANSWERS, previewIntervals, rate, Session, splitBlocks, totalToday, undoRate, type Grade } from '../lib/scheduler';
   import { href } from '../lib/router.svelte';
   import { updateCard } from '../lib/store';
   import { RUN_SECONDS, RUNS_PER_LIBRARY_RUN } from '../game/reward';
@@ -59,7 +59,8 @@
 
   async function begin() {
     phase = 'loading';
-    const queue = await buildLibraryQueue(Date.now());
+    // Cards missed at the end of the last run are due within a minute or two; take them along.
+    const queue = await buildLibraryQueue(Date.now() + LIBRARY_LEARN_AHEAD_MS);
     if (queue.length === 0) {
       waiting = (await totalToday(Date.now())).waiting;
       phase = 'empty';
@@ -72,7 +73,7 @@
     letters = 0;
     result = null;
     last = null;
-    session = new Session(queue, LIBRARY_LEARN_AHEAD_MS);
+    session = new Session(queue, LIBRARY_LEARN_AHEAD_MS, LIBRARY_RUN_ANSWERS);
     phase = 'cards';
     showNext();
   }
@@ -150,6 +151,8 @@
   async function endRun(score: number) {
     letters += score;
     runsDone++;
+    // In a small library run repeats can add cards: share what's left over the last two blocks.
+    if (runsDone === 1) runAfter = [runAfter[0], answered + Math.ceil(remaining / 2)];
     phase = 'cards';
     // Don't count the break as thinking time for the current card.
     shownAt = Date.now();
@@ -161,7 +164,7 @@
     const id = await saveLibraryRun({ finishedAt: now, letters, cards: answered });
     const [{ rank, of }, top] = await Promise.all([libraryRunRank(id), topLibraryRuns(10)]);
     result = { id, rank, of, top };
-    ({ left: leftAfter, waiting } = await totalToday(now));
+    ({ left: leftAfter, waiting } = await totalToday(now + LIBRARY_LEARN_AHEAD_MS));
     phase = 'summary';
   }
 

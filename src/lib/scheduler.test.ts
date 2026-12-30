@@ -7,6 +7,7 @@ import {
   deckCounts,
   formatInterval,
   LIBRARY_LEARN_AHEAD_MS,
+  LIBRARY_RUN_ANSWERS,
   libraryRunSize,
   rate,
   Rating,
@@ -214,15 +215,46 @@ describe('retrievability', () => {
 });
 
 describe('library runs', () => {
-  it('takes everything below 18, half from 18 to 23, and 12 from 24 on', () => {
-    expect([0, 5, 17].map(libraryRunSize)).toEqual([0, 5, 17]);
-    expect([18, 19, 23].map(libraryRunSize)).toEqual([9, 10, 12]);
-    expect([24, 40].map(libraryRunSize)).toEqual([12, 12]);
+  it('always takes 12 cards, or all of them if fewer are left', () => {
+    expect([0, 5, 12, 13, 17, 18, 40].map(libraryRunSize)).toEqual([0, 5, 12, 12, 12, 12, 12]);
+  });
+
+  it('stays at 12 answers however many are wrong, and keeps the rest for later', async () => {
+    const deck = await createDeck('Test', db);
+    for (let i = 0; i < 12; i++) await createCard(deck.id, `q${i}`, 'a', db);
+    let now = Date.now();
+    const session = new Session(await buildQueue(deck.id, now, db), LIBRARY_LEARN_AHEAD_MS, LIBRARY_RUN_ANSWERS);
+    const shown: string[] = [];
+    for (let card = session.next(now); card; card = session.next(now)) {
+      shown.push(card.id);
+      expect(session.remaining).toBe(12 - shown.length);
+      now += 20_000;
+      session.answered(await rate(card, Rating.Again, 1000, now, db), now);
+    }
+    expect(shown).toHaveLength(12);
+    // Wrong cards came back in the run, so some cards weren't shown; they are still new.
+    const seen = new Set(shown).size;
+    expect(seen).toBeLessThan(12);
+    expect((await db.cards.toArray()).filter((c) => c.fsrs.state === State.New)).toHaveLength(12 - seen);
+  });
+
+  it('gives an undone answer its place back', async () => {
+    const deck = await createDeck('Test', db);
+    for (let i = 0; i < 3; i++) await createCard(deck.id, `q${i}`, 'a', db);
+    const now = Date.now();
+    const session = new Session(await buildQueue(deck.id, now, db), LIBRARY_LEARN_AHEAD_MS, 2);
+    session.next(now);
+    const before = session.snapshot();
+    expect(session.next(now)).not.toBeNull();
+    expect(session.next(now)).toBeNull();
+    session.restore(before);
+    expect(session.remaining).toBe(1);
+    expect(session.next(now)).not.toBeNull();
   });
 
   it('splits the cards into three blocks as evenly as possible', () => {
     expect(splitBlocks(12)).toEqual([4, 4, 4]);
-    expect(splitBlocks(17)).toEqual([6, 6, 5]);
+    expect(splitBlocks(11)).toEqual([4, 4, 3]);
     expect(splitBlocks(2)).toEqual([1, 1, 0]);
   });
 
@@ -238,8 +270,8 @@ describe('library runs', () => {
     expect(await totalToday(now, db)).toEqual({ left: 20, waiting: 0 });
 
     const queue = await buildLibraryQueue(now, db);
-    expect(queue).toHaveLength(10);
-    expect(new Set(queue.map((c) => c.id)).size).toBe(10);
+    expect(queue).toHaveLength(12);
+    expect(new Set(queue.map((c) => c.id)).size).toBe(12);
 
     await setNewPerDay(15, db);
     const full = await buildLibraryQueue(now, db);

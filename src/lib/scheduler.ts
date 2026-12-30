@@ -281,20 +281,26 @@ export class Session {
   private queue: Card[];
   private learning: Card[] = [];
 
-  /** @param learnAheadMs cards due again within this window come back in the same session. */
+  /**
+   * @param learnAheadMs cards due again within this window come back in the same session.
+   * @param cardsLeft how many cards the session shows at most, repeats included; the rest waits.
+   */
   constructor(
     queue: Card[],
     private learnAheadMs = LEARN_AHEAD_MS,
+    private cardsLeft = Infinity,
   ) {
     this.queue = [...queue];
   }
 
   get remaining(): number {
-    return this.queue.length + this.learning.length;
+    return Math.min(this.queue.length + this.learning.length, this.cardsLeft);
   }
 
   /** The next card to show, or null when the session is finished. */
   next(now: number): Card | null {
+    if (this.remaining === 0) return null;
+    this.cardsLeft--;
     this.learning.sort((a, b) => a.due - b.due);
     if (this.learning.length && this.learning[0].due <= now) return this.learning.shift()!;
     if (this.queue.length) return this.queue.shift()!;
@@ -315,13 +321,14 @@ export class Session {
   }
 
   /** A copy of the session's state, to go back to on undo. */
-  snapshot(): { queue: Card[]; learning: Card[] } {
-    return { queue: [...this.queue], learning: [...this.learning] };
+  snapshot(): { queue: Card[]; learning: Card[]; cardsLeft: number } {
+    return { queue: [...this.queue], learning: [...this.learning], cardsLeft: this.cardsLeft };
   }
 
-  restore(state: { queue: Card[]; learning: Card[] }): void {
+  restore(state: ReturnType<Session['snapshot']>): void {
     this.queue = [...state.queue];
     this.learning = [...state.learning];
+    this.cardsLeft = state.cardsLeft;
   }
 
   /** Call after rating a card; keeps it in the session if it is due again soon. */
@@ -336,14 +343,18 @@ export class Session {
  */
 export const LIBRARY_LEARN_AHEAD_MS = 2 * 60 * 1000;
 
-/** Cards in one library run, given how many are left today across all decks. */
+/**
+ * Answers in one library run. Fixed, so the blocks between the runner runs stay even: a wrong card
+ * takes the place of one not seen yet, which moves to the next library run.
+ */
+export const LIBRARY_RUN_ANSWERS = 12;
+
+/** Cards a library run starts with, given how many are left today across all decks. */
 export function libraryRunSize(left: number): number {
-  if (left < 18) return left;
-  if (left < 24) return Math.ceil(left / 2);
-  return 12;
+  return Math.min(left, LIBRARY_RUN_ANSWERS);
 }
 
-/** Splits a library run's cards into three blocks, as even as possible (17 → 6, 6, 5). */
+/** Splits a library run's cards into three blocks, as even as possible (11 → 4, 4, 3). */
 export function splitBlocks(total: number): [number, number, number] {
   const base = Math.floor(total / 3);
   const extra = total % 3;

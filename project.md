@@ -49,9 +49,9 @@ Library run (step 4), in `src/game/` + `src/components/RunnerGame.svelte`:
 
 Library run flow (`src/screens/LibraryRun.svelte`, `#/library`, started from the firefly tile on the home screen):
 - Cards come from all decks (`buildLibraryQueue`): due cards first, then new ones within each deck's daily limit, shuffled. They are the first of today's cards within the daily answer limit, so on a day that is too full the nearest exam goes first (see "Daily limits")
-- Size from the cards left today, n: all of them if n < 18, half (rounded up) if 18 ≤ n < 24, otherwise 12 (`libraryRunSize`)
-- Three blocks as even as possible (`splitBlocks`, e.g. 4/4/4) with a runner run after the first two: cards → run → cards → run → cards. After each run its score shows for 1.8s (an emptying bar) and then the cards come back on their own; tap or Enter continues sooner
-- Only cards answered "Nope" come back within a library run (2-minute learn-ahead), so the blocks stay even; longer learning steps wait for a later session
+- Always 12 answers (`LIBRARY_RUN_ANSWERS`), repeats of wrong cards included, or all cards if fewer than 12 are left today. A wrong card takes the place of one not seen yet, which moves to the next library run; so repeats no longer pile up after the last runner run. A card missed at the very end comes back in the next library run
+- Three blocks as even as possible (`splitBlocks`, 4/4/4 for 12) with a runner run after the first two: cards → run → cards → run → cards. In a run that starts with fewer than 12 cards, repeats can extend it (up to 12 answers), so after the first runner run what's left is split evenly again. After each run its score shows for 1.8s (an emptying bar) and then the cards come back on their own; tap or Enter continues sooner
+- Only new cards answered "Nope" come back within a library run (1-minute step, 2-minute learn-ahead); longer learning steps, like the 10 minutes after a missed review card, wait for a later session
 - Letters from both runs add up. Finished runs are stored in the `libraryRuns` table (not in backups); the summary shows the rank and the top 10, and the home tile shows the best
 - Studying a single deck (`Review.svelte`) has no runs, just a progress bar with the cards left. Its end screen shows cards studied, % recalled (answers other than Nope) and time on cards, when the deck is due again (`nextStudyAt`), and a library-run button when other decks still have cards today
 - Settings → "Test the run" (`#/run`) starts a single 30s run that isn't recorded
