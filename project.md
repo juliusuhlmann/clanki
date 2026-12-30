@@ -72,7 +72,7 @@ Normal scheduling: FSRS (ts-fsrs, `src/lib/fsrs.ts` + `scheduler.ts`) aiming for
 - **Target 90%** recall for every card on exam day
 - **Floor**: a card may drop to 75% before a review, rising linearly to 85% over the 30 days before the final window: fewer, more effective reviews early on
 - **Spreading**: before the final window a review may move up to 2 days earlier (`SPREAD_DAYS`) to the least busy day, never later. In the simulation this cuts the busiest day from 25 to 17 answers (60 to 20 for the bump before the final window at 20 new cards a day) with the same total; a 4-day spread gained little and pushed recall towards the target's edge (measured at the earlier 95% target)
-- **Already safe**: a card predicted at ≥90% on exam day without another review isn't shown again before the exam
+- **Already safe**: a card predicted at ≥90% on exam day without another review isn't shown again before the exam (`dueAfterExam`: its normal due date, but never ahead of the exam)
 - **Final pass** (8 to 2 days before the exam): each card that wouldn't make 90% on its own gets its last review as late as safe, on a day where a "Good" answer brings it to ≥90%, choosing the least busy day so the window's work is spread out
 - **Day before the exam** stays free (time for old exams and exercise sheets), except for cards answered wrongly late on
 - **New cards**: the normal daily limit, raised only if needed so everything is learned 10 days before the exam (`newPerDayFor`); the deck shows a warning when that happens

@@ -2,6 +2,7 @@ import { createEmptyCard, Rating, State, type Grade } from 'ts-fsrs';
 import {
   activeExam,
   daysUntil,
+  dueAfterExam,
   examMoment,
   examOver,
   newCardsNeeded,
@@ -67,9 +68,8 @@ export async function rate(
   const scheduled = fromFsrsCard(next);
   // In a deck with an upcoming exam, reviewed cards come back on the exam plan instead (exam.ts).
   const exam = activeExam(await database.decks.get(card.deckId), now);
-  if (exam !== null) {
-    const planned = planExamDue(scheduled, exam, now, 1, await examLoad(now, database));
-    if (planned !== null) scheduled.due = planned;
+  if (exam !== null && scheduled.fsrs.state === State.Review) {
+    scheduled.due = planExamDue(scheduled, exam, now, 1, await examLoad(now, database)) ?? dueAfterExam(scheduled, exam);
   }
   const updated: Card = { ...card, ...scheduled, updatedAt: now };
   await database.transaction('rw', database.cards, database.reviews, async () => {
@@ -159,7 +159,7 @@ export async function setExamDate(deckId: string, examDate: string | null, now: 
     const cards = await database.cards.where('deckId').equals(deckId).toArray();
     for (const card of cards) {
       if (card.fsrs.state !== State.Review) continue;
-      const due = (exam === null ? null : planExamDue(card, exam, now, 0, load)) ?? normalDue(card);
+      const due = exam === null ? normalDue(card) : (planExamDue(card, exam, now, 0, load) ?? dueAfterExam(card, exam));
       if (due === card.due) continue;
       if (load) {
         const from = daysUntil(now, card.due);

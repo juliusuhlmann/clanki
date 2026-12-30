@@ -21,6 +21,7 @@ import {
   undoRate,
   nextStudyAt,
 } from './scheduler';
+import { examMoment, recallAt, TARGET } from './exam';
 import { createCard, createDeck } from './store';
 
 const MINUTE = 60_000;
@@ -384,6 +385,30 @@ describe('the daily limit and exams', () => {
     session.limitTo(0);
     expect(session.remaining).toBe(1);
     expect(session.next(now)?.id).toBe(first.id);
+  });
+
+  it('leaves cards alone until after the exam once they are safe for it', async () => {
+    const deck = await deckWith('exam', '2027-02-20', 60);
+    const exam = examMoment('2027-02-20');
+    const evening = new Date(2027, 1, 9, 22).getTime();
+    let safe = 0;
+    // Stabilities around the ones that just reach the target on exam day, where the normal due date
+    // (rounded to days, moved a little at random) could fall right before the exam.
+    for (const [i, c] of (await db.cards.toArray()).entries()) {
+      const next = await rate({ ...c, fsrs: { ...c.fsrs, stability: 5 + i / 10, last_review: evening - DAY } }, Rating.Good, 1000, evening, db);
+      if (recallAt(next, exam) < TARGET) continue;
+      safe++;
+      expect(next.due).toBeGreaterThanOrEqual(exam);
+    }
+    expect(safe).toBeGreaterThan(10);
+    expect(safe).toBeLessThan(60);
+    // The same when the date is set on a deck with safe cards.
+    await db.cards.toCollection().modify((c) => {
+      c.due = now;
+      c.fsrs = { ...c.fsrs, state: State.Review, stability: 10.45, last_review: evening };
+    });
+    await setExamDate(deck.id, '2027-02-20', evening, db);
+    expect((await db.cards.toArray()).every((c) => c.due >= exam)).toBe(true);
   });
 
   it('pauses a deck from the day after its exam until the date is removed or moved', async () => {

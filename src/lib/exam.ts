@@ -82,6 +82,14 @@ export function normalDue(card: Pick<Card, 'due' | 'fsrs'>): number {
   return last_review + Math.max(1, Math.round(stability)) * DAY;
 }
 
+/**
+ * Due date of a reviewed card that needs nothing before the exam (`planExamDue` gave null): its normal
+ * one, but not before the exam. Being rounded to days, it could otherwise fall just ahead of it.
+ */
+export function dueAfterExam(card: Pick<Card, 'due' | 'fsrs'>, exam: number): number {
+  return Math.max(normalDue(card), exam);
+}
+
 /** Cards already planned per day, `days from today` → count, used to spread reviews out. */
 export type DayLoad = Map<number, number>;
 
@@ -100,7 +108,7 @@ function leastBusy(days: number[], load: DayLoad | undefined): number {
 
 /**
  * When a reviewed card (FSRS state Review) should come back before the exam, or null if it
- * needs nothing before the exam (then its normal due date, which is after the exam, applies).
+ * needs nothing before the exam (then `dueAfterExam` applies).
  * `earliest` is the first allowed day, counted from the day of `now` (1 after answering it today).
  */
 export function planExamDue(card: Pick<Card, 'due' | 'fsrs'>, exam: number, now: number, earliest: number, load?: DayLoad): number | null {
