@@ -3,6 +3,7 @@
   import { liveQueryNow } from '../lib/liveNow';
   import { db, type Card } from '../lib/db';
   import { deckCounts, examStatus, formatInterval, retrievability, setExamDate, State } from '../lib/scheduler';
+  import { TARGET } from '../lib/exam';
   import { createCard, updateCard, deleteCard } from '../lib/store';
   import { href } from '../lib/router.svelte';
   import { renderCardText, searchableText } from '../lib/cardText';
@@ -17,6 +18,8 @@
   const cards = liveQuery(() => db.cards.where('deckId').equals(deckId).reverse().sortBy('createdAt'));
   const counts = liveQueryNow((now) => deckCounts(deckId, now));
   const exam = liveQueryNow((now) => examStatus(deckId, now));
+
+  const target = `${Math.round(TARGET * 100)}%`;
 
   let editingExam = $state(false);
   let examInput = $state('');
@@ -148,15 +151,18 @@
         <p class="muted small">
           {$counts.total} card{$counts.total === 1 ? '' : 's'}
           {#if $counts.due + $counts.new > 0}· {$counts.due + $counts.new} to study today{/if}
+          {#if $counts.waiting > 0}· {$counts.waiting} can wait (daily limit){/if}
         </p>
       {/if}
     </div>
     {#if $counts && $counts.due + $counts.new > 0}
       <a class="btn primary" href={href({ name: 'review', deckId })}>Study</a>
+    {:else if $counts && $counts.waiting > 0}
+      <a class="btn" href={href({ name: 'review', deckId, all: true })}>Study anyway</a>
     {/if}
   </div>
 
-  <!-- Exam mode: scheduled to reach 95% on the exam day (see lib/exam.ts). -->
+  <!-- Exam mode: scheduled to reach TARGET on the exam day (see lib/exam.ts). -->
   <section class="panel exam">
     {#if editingExam}
       <form class="row exam-edit" onsubmit={saveExam}>
@@ -183,17 +189,17 @@
       {#if $exam.daysLeft >= 0}
         <ul class="exam-facts">
           <li>
-            If you stopped now: <strong>{Math.round($exam.ifStoppedNow * 100)}%</strong> on exam day. The plan aims for 95%.
+            If you stopped now: <strong>{Math.round($exam.ifStoppedNow * 100)}%</strong> on exam day. The plan aims for {target}.
           </li>
           {#if $exam.newNeeded > $exam.newNormal}
             <li class="warn">
               {$exam.newNeeded} new cards a day needed to learn everything 10 days before the exam (instead of {$exam.newNormal}).
             </li>
           {/if}
-          {#if $exam.busiestMinutes > $exam.dailyMinutes}
+          {#if $exam.busiestAnswers > $exam.answersPerDay}
             <li class="warn">
-              Busiest day of the next two weeks: about {$exam.busiestMinutes} min across your exams, more than your
-              {$exam.dailyMinutes} min a day. On such days library runs take the nearest exam first.
+              Busiest day of the next two weeks: about {$exam.busiestAnswers} answers across your exams, more than your
+              limit of {$exam.answersPerDay}. On such days the nearest exam goes first and the rest waits.
             </li>
           {/if}
         </ul>
@@ -202,7 +208,7 @@
       {/if}
     {:else}
       <div class="exam-head">
-        <p class="muted small">Add an exam date to plan this deck for 95% on exam day.</p>
+        <p class="muted small">Add an exam date to plan this deck for {target} on exam day.</p>
         <button class="btn small" onclick={() => startEditExam('')}>Add exam date</button>
       </div>
     {/if}

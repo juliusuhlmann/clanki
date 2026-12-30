@@ -1,7 +1,7 @@
 <script lang="ts">
   import { liveQuery } from 'dexie';
   import { db, topLibraryRuns } from '../lib/db';
-  import { deckCounts, libraryRunSize } from '../lib/scheduler';
+  import { dayPlan, libraryRunSize } from '../lib/scheduler';
   import { activeExam, examOver } from '../lib/exam';
   import { liveQueryNow } from '../lib/liveNow';
   import { createDeck, renameDeck, deleteDeck } from '../lib/store';
@@ -12,7 +12,11 @@
   // minute, as cards come due over time.
   const decks = liveQueryNow(async (now) => {
     const all = await db.decks.orderBy('name').toArray();
-    return Promise.all(all.map(async (deck) => ({ deck, counts: await deckCounts(deck.id, now) })));
+    const { counts } = await dayPlan(now);
+    return all.flatMap((deck) => {
+      const c = counts.get(deck.id);
+      return c ? [{ deck, counts: c }] : [];
+    });
   });
   const best = liveQuery(async () => (await topLibraryRuns(1))[0]?.letters ?? 0);
 
@@ -20,6 +24,9 @@
   const greeting = hour < 5 ? 'Burning the midnight oil' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
   const totalToday = $derived(($decks ?? []).reduce((sum, d) => sum + d.counts.due + d.counts.new, 0));
+
+  /** Cards that wait for another day because of the daily answer limit. */
+  const waiting = $derived(($decks ?? []).reduce((sum, d) => sum + d.counts.waiting, 0));
 
   // The glow under the firefly follows it; set straight on the element, as it changes every frame.
   let runTile: HTMLAnchorElement | undefined = $state();
@@ -69,10 +76,12 @@
       &nbsp;
     {:else if $decks.length === 0}
       Create a deck to start filling the library.
+    {:else if totalToday === 0 && waiting > 0}
+      Done for today. {waiting} more card{waiting === 1 ? '' : 's'} can wait.
     {:else if totalToday === 0}
       You're all caught up. Nothing due right now.
     {:else}
-      {totalToday} card{totalToday === 1 ? '' : 's'} waiting for you today.
+      {totalToday} card{totalToday === 1 ? '' : 's'} for you today{waiting > 0 ? `, ${waiting} more can wait` : ''}.
     {/if}
   </p>
 </div>
@@ -104,6 +113,7 @@
               {#if counts.due}<span class="pill due">{counts.due} due</span>{/if}
               {#if counts.new}<span class="pill new">{counts.new} new</span>{/if}
               <span>{counts.total} card{counts.total === 1 ? '' : 's'}</span>
+              {#if counts.waiting}<span>· {counts.waiting} can wait</span>{/if}
               {#if activeExam(deck, Date.now()) !== null}<span>· exam {examLabel(deck.examDate!)}</span>{/if}
               {#if examOver(deck, Date.now())}<span>· paused, exam over</span>{/if}
             </span>
@@ -168,7 +178,7 @@
         {#if totalToday > 0}
           {libraryRunSize(totalToday)} cards{$best ? ` · Best: ${$best}` : ''}
         {:else}
-          {$best ? `Best: ${$best} letters` : 'All caught up'}
+          {$best ? `Best: ${$best} letters` : waiting > 0 ? 'Done for today' : 'All caught up'}
         {/if}
       </span>
     </span>

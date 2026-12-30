@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { db, libraryRunRank, saveLibraryRun, topLibraryRuns, type Card, type LibraryRun } from '../lib/db';
-  import { buildLibraryQueue, LIBRARY_LEARN_AHEAD_MS, previewIntervals, rate, Session, splitBlocks, totalLeftToday, undoRate, type Grade } from '../lib/scheduler';
+  import { buildLibraryQueue, LIBRARY_LEARN_AHEAD_MS, previewIntervals, rate, Session, splitBlocks, totalToday, undoRate, type Grade } from '../lib/scheduler';
   import { href } from '../lib/router.svelte';
   import { updateCard } from '../lib/store';
   import { RUN_SECONDS, RUNS_PER_LIBRARY_RUN } from '../game/reward';
@@ -37,6 +37,8 @@
 
   let result = $state<{ id: number; rank: number; of: number; top: LibraryRun[] } | null>(null);
   let leftAfter = $state(0);
+  /** Cards that wait for another day because of the daily answer limit. */
+  let waiting = $state(0);
 
   const blockStart = $derived(runsDone === 0 ? 0 : runAfter[runsDone - 1]);
   const toNextRun = $derived(runsDone < RUNS_PER_LIBRARY_RUN ? Math.max(0, runAfter[runsDone] - answered) : 0);
@@ -59,6 +61,7 @@
     phase = 'loading';
     const queue = await buildLibraryQueue(Date.now());
     if (queue.length === 0) {
+      waiting = (await totalToday(Date.now())).waiting;
       phase = 'empty';
       return;
     }
@@ -158,7 +161,7 @@
     const id = await saveLibraryRun({ finishedAt: now, letters, cards: answered });
     const [{ rank, of }, top] = await Promise.all([libraryRunRank(id), topLibraryRuns(10)]);
     result = { id, rank, of, top };
-    leftAfter = await totalLeftToday(now);
+    ({ left: leftAfter, waiting } = await totalToday(now));
     phase = 'summary';
   }
 
@@ -211,8 +214,15 @@
   {:else if phase === 'empty'}
     <div class="done">
       <Firefly size={72} class="spark" />
-      <h1>All caught up</h1>
-      <p class="muted">No cards are waiting in any deck. You can still try the run on its own.</p>
+      <h1>{waiting > 0 ? 'Done for today' : 'All caught up'}</h1>
+      <p class="muted">
+        {#if waiting > 0}
+          Your daily limit is used up; {waiting} card{waiting === 1 ? '' : 's'} can wait.
+        {:else}
+          No cards are waiting in any deck.
+        {/if}
+        You can still try the run on its own.
+      </p>
       <div class="actions">
         <a class="btn primary" href={href({ name: 'practiceRun' })}>Test the run</a>
         <a class="btn" href={href({ name: 'decks' })}>Back to decks</a>
@@ -223,7 +233,7 @@
       <Firefly size={64} class="spark" />
       <p class="kicker">{rankText(result.rank, result.of)}</p>
       <h1>{letters} letter{letters === 1 ? '' : 's'}</h1>
-      <p class="muted">{answered} card{answered === 1 ? '' : 's'} answered, two runs through the library.</p>
+      <p class="muted">{answered} card{answered === 1 ? '' : 's'} answered, two runs through the library.{#if leftAfter === 0 && waiting > 0}{' '}That's your limit for today.{/if}</p>
 
       <ol class="leaderboard panel">
         {#each result.top as run, i (run.id)}

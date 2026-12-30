@@ -2,7 +2,6 @@ import { createEmptyCard, Rating, State, type Grade } from 'ts-fsrs';
 import {
   activeExam,
   daysUntil,
-  DEFAULT_DAILY_MINUTES,
   examMoment,
   examOver,
   newCardsNeeded,
@@ -12,7 +11,7 @@ import {
   type DayLoad,
 } from './exam';
 import { fromFsrsCard, scheduler, startOfStudyDay, toFsrsCard } from './fsrs';
-import { db as defaultDb, getNewPerDay, getSetting, reviewSyncId, type Card, type ClankiDb, type Deck, type FsrsState } from './db';
+import { db as defaultDb, getAnswersPerDay, getNewPerDay, reviewSyncId, type Card, type ClankiDb, type Deck, type FsrsState } from './db';
 
 export { Rating, State };
 export type { Grade };
@@ -172,7 +171,10 @@ export async function setExamDate(deckId: string, examDate: string | null, now: 
   });
 }
 
-/** Today's queue for a deck: due cards (oldest first), then new cards up to the daily limit. */
+/**
+ * Everything a deck has today, past the daily answer limit: due cards (oldest first), then new cards
+ * up to the deck's own limit. `todaysQueue` is the part that fits into the day.
+ */
 export async function buildQueue(deckId: string, now: number, database: ClankiDb = defaultDb): Promise<Card[]> {
   const cards = await database.cards.where('deckId').equals(deckId).toArray();
   const due = cards.filter((c) => c.fsrs.state !== State.New && c.due <= now).sort((a, b) => a.due - b.due);
@@ -184,18 +186,91 @@ export async function buildQueue(deckId: string, now: number, database: ClankiDb
   return [...due, ...fresh];
 }
 
-/** What a deck has to study today; nothing while it's paused after its exam (`examOver`). */
-export async function deckCounts(
-  deckId: string,
+const isLearning = (c: Card) => c.fsrs.state === State.Learning || c.fsrs.state === State.Relearning;
+
+/** Answers a card takes today: a new card about two. */
+const answersFor = (c: Card) => (c.fsrs.state === State.New ? 2 : 1);
+
+/** Answers left today under the daily limit over all decks (can't go below 0). */
+export async function answersLeftToday(now: number, database: ClankiDb = defaultDb): Promise<number> {
+  const answered = await database.reviews.where('reviewedAt').aboveOrEqual(startOfStudyDay(now)).count();
+  return Math.max(0, (await getAnswersPerDay(database)) - answered);
+}
+
+export interface DeckCounts {
+  due: number;
+  new: number;
+  total: number;
+  /** Cards the deck would have today, but that wait because of the daily answer limit. */
+  waiting: number;
+}
+
+/**
+ * Today's cards of all decks, within the daily answer limit, in the order to study them.
+ *
+ * If everything fits, decks take turns: due cards first, then new cards (each deck's own limit
+ * applies). If not, the deck with the nearest exam goes first (its due cards, then its new ones),
+ * then the next exam's, and decks without an upcoming exam last, taking turns; the rest waits.
+ * Cards in learning steps were started already, so they always stay in. Decks whose exam is over
+ * are left out.
+ *
+ * Within a deck due cards come oldest first and new cards in creation order, or at random with `rng`.
+ */
+export async function dayPlan(
   now: number,
   database: ClankiDb = defaultDb,
-): Promise<{ due: number; new: number; total: number }> {
-  const cards = await database.cards.where('deckId').equals(deckId).toArray();
-  if (examOver(await database.decks.get(deckId), now)) return { due: 0, new: 0, total: cards.length };
-  const due = cards.filter((c) => c.fsrs.state !== State.New && c.due <= now).length;
-  const totalNew = cards.filter((c) => c.fsrs.state === State.New).length;
-  const remainingNew = await remainingNewToday(deckId, cards, now, database);
-  return { due, new: Math.min(totalNew, remainingNew), total: cards.length };
+  rng?: () => number,
+): Promise<{ cards: Card[]; counts: Map<string, DeckCounts> }> {
+  const mix = <T>(items: T[]) => (rng ? shuffled(items, rng) : items);
+  const perDeck = await Promise.all(
+    mix(await database.decks.toArray()).map(async (deck) => {
+      const cards = await database.cards.where('deckId').equals(deck.id).toArray();
+      const empty: Card[] = [];
+      if (examOver(deck, now)) return { deck, total: cards.length, learning: 0, due: empty, fresh: empty };
+      const due = cards.filter((c) => c.fsrs.state !== State.New && c.due <= now).sort((a, b) => a.due - b.due);
+      const fresh = cards.filter((c) => c.fsrs.state === State.New).sort((a, b) => a.createdAt - b.createdAt);
+      const remainingNew = await remainingNewToday(deck.id, cards, now, database);
+      return { deck, total: cards.length, learning: cards.filter(isLearning).length, due: mix(due), fresh: mix(fresh).slice(0, remainingNew) };
+    }),
+  );
+  type DeckDay = (typeof perDeck)[number];
+  const inTurn = (decks: DeckDay[]) => [...takeInTurn(decks.map((d) => d.due), Infinity), ...takeInTurn(decks.map((d) => d.fresh), Infinity)];
+
+  // Every card in learning steps still needs an answer today, also if its step isn't over yet.
+  let left = (await answersLeftToday(now, database)) - perDeck.reduce((sum, d) => sum + d.learning, 0);
+  const everything = inTurn(perDeck);
+  let cards = everything;
+  if (everything.reduce((sum, c) => sum + (isLearning(c) ? 0 : answersFor(c)), 0) > left) {
+    const examAt = (d: DeckDay) => activeExam(d.deck, now);
+    const exams = perDeck.filter((d) => examAt(d) !== null).sort((a, b) => examAt(a)! - examAt(b)!);
+    const others = perDeck.filter((d) => examAt(d) === null);
+    cards = [...exams.flatMap((d) => [...d.due, ...d.fresh]), ...inTurn(others)].filter((c) => {
+      if (isLearning(c)) return true;
+      if (answersFor(c) > left) return false;
+      left -= answersFor(c);
+      return true;
+    });
+  }
+
+  const counts = new Map<string, DeckCounts>();
+  for (const d of perDeck) counts.set(d.deck.id, { due: 0, new: 0, total: d.total, waiting: d.due.length + d.fresh.length });
+  for (const c of cards) {
+    const n = counts.get(c.deckId)!;
+    if (c.fsrs.state === State.New) n.new++;
+    else n.due++;
+    n.waiting--;
+  }
+  return { cards, counts };
+}
+
+/** What a deck has to study today; nothing while it's paused after its exam (`examOver`). */
+export async function deckCounts(deckId: string, now: number, database: ClankiDb = defaultDb): Promise<DeckCounts> {
+  return (await dayPlan(now, database)).counts.get(deckId) ?? { due: 0, new: 0, total: 0, waiting: 0 };
+}
+
+/** The deck's part of today's cards: due cards (oldest first), then new ones. */
+export async function todaysQueue(deckId: string, now: number, database: ClankiDb = defaultDb): Promise<Card[]> {
+  return (await dayPlan(now, database)).cards.filter((c) => c.deckId === deckId);
 }
 
 /**
@@ -224,6 +299,19 @@ export class Session {
     if (this.learning.length && this.learning[0].due <= now) return this.learning.shift()!;
     if (this.queue.length) return this.queue.shift()!;
     return this.learning.shift() ?? null;
+  }
+
+  /**
+   * Drops the last waiting cards if there are only `answers` answers left today: wrong answers use
+   * up some of the day's limit. Cards that come back in this session count first and always stay.
+   */
+  limitTo(answers: number): void {
+    let left = answers - this.learning.length - this.queue.filter(isLearning).length;
+    this.queue = this.queue.filter((c) => {
+      if (isLearning(c)) return true;
+      left -= answersFor(c);
+      return left >= 0;
+    });
   }
 
   /** A copy of the session's state, to go back to on undo. */
@@ -276,11 +364,10 @@ export async function nextStudyAt(deckId: string, now: number, database: ClankiD
   return options.length ? Math.min(...options) : null;
 }
 
-/** Cards left to study today across all decks (due plus new within each deck's limit). */
-export async function totalLeftToday(now: number, database: ClankiDb = defaultDb): Promise<number> {
-  const decks = await database.decks.toArray();
-  const counts = await Promise.all(decks.map((d) => deckCounts(d.id, now, database)));
-  return counts.reduce((sum, c) => sum + c.due + c.new, 0);
+/** Cards left to study today across all decks (due plus new, within the limits), and those that wait. */
+export async function totalToday(now: number, database: ClankiDb = defaultDb): Promise<{ left: number; waiting: number }> {
+  const { cards, counts } = await dayPlan(now, database);
+  return { left: cards.length, waiting: [...counts.values()].reduce((sum, c) => sum + c.waiting, 0) };
 }
 
 /** Shuffles a copy of the list (Fisher-Yates). */
@@ -303,53 +390,16 @@ function takeInTurn(lists: Card[][], limit: number): Card[] {
 }
 
 /**
- * Whether today's cards of the decks with an upcoming exam take longer than the daily time for
- * exams (Settings). Time already spent on them today counts, so the answer holds as the day goes on.
- */
-async function examDayTooFull(perDeck: { deck: Deck; due: Card[]; fresh: Card[] }[], now: number, database: ClankiDb): Promise<boolean> {
-  const examDecks = perDeck.filter((d) => activeExam(d.deck, now) !== null);
-  if (!examDecks.length) return false;
-  const ids = new Set(examDecks.map((d) => d.deck.id));
-  const today = await database.reviews.where('reviewedAt').aboveOrEqual(startOfStudyDay(now)).toArray();
-  const spentMs = today.reduce((sum, r) => sum + (ids.has(r.deckId) ? r.durationMs : 0), 0);
-  // A new card takes about two answers.
-  const answers = examDecks.reduce((sum, d) => sum + d.due.length + 2 * d.fresh.length, 0);
-  const dailyMinutes = await getSetting<number>('examDailyMinutes', DEFAULT_DAILY_MINUTES, database);
-  return spentMs / 1000 + answers * (await secondsPerAnswer(database)) > dailyMinutes * 60;
-}
-
-/**
- * The cards for one library run. Normally drawn from all decks in turn so no deck takes over:
- * due cards first, then new cards (each deck's limit still applies). On a day with more exam cards
- * than fit into the daily time, the deck with the nearest exam goes first instead (its due cards,
- * then its new ones), then the next exam's, and decks without an upcoming exam last. Decks whose
- * exam is over are left out. Within a deck cards are picked at random, and the run is shuffled.
+ * The cards for one library run: the first of today's cards (`dayPlan`: decks in turn, or the
+ * nearest exam first when the day is too full), picked at random within each deck and shuffled.
  */
 export async function buildLibraryQueue(
   now: number,
   database: ClankiDb = defaultDb,
   rng: () => number = Math.random,
 ): Promise<Card[]> {
-  const decks = shuffled((await database.decks.toArray()).filter((d) => !examOver(d, now)), rng);
-  const perDeck = await Promise.all(
-    decks.map(async (d) => {
-      const cards = await database.cards.where('deckId').equals(d.id).toArray();
-      const due = cards.filter((c) => c.fsrs.state !== State.New && c.due <= now);
-      const remainingNew = await remainingNewToday(d.id, cards, now, database);
-      const fresh = shuffled(cards.filter((c) => c.fsrs.state === State.New), rng).slice(0, remainingNew);
-      return { deck: d, due: shuffled(due, rng), fresh };
-    }),
-  );
-  const left = perDeck.reduce((sum, d) => sum + d.due.length + d.fresh.length, 0);
-  const size = libraryRunSize(left);
-  if (await examDayTooFull(perDeck, now, database)) {
-    const examAt = (d: Deck) => activeExam(d, now) ?? Number.MAX_SAFE_INTEGER;
-    const byExam = [...perDeck].sort((a, b) => examAt(a.deck) - examAt(b.deck));
-    return shuffled(byExam.flatMap((d) => [...d.due, ...d.fresh]).slice(0, size), rng);
-  }
-  const due = takeInTurn(perDeck.map((d) => d.due), size);
-  const fresh = takeInTurn(perDeck.map((d) => d.fresh), size - due.length);
-  return shuffled([...due, ...fresh], rng);
+  const { cards } = await dayPlan(now, database, rng);
+  return shuffled(cards.slice(0, libraryRunSize(cards.length)), rng);
 }
 
 export interface ExamStatus {
@@ -361,15 +411,9 @@ export interface ExamStatus {
   /** New cards per day this deck needs to be fully learned in time, and the normal limit. */
   newNeeded: number;
   newNormal: number;
-  /** Busiest of the next two weeks for all exam decks together, in minutes, and the daily limit. */
-  busiestMinutes: number;
-  dailyMinutes: number;
-}
-
-/** Typical seconds per answer from your recent reviews (10 s until there are enough). */
-export async function secondsPerAnswer(database: ClankiDb = defaultDb): Promise<number> {
-  const recent = (await database.reviews.orderBy('reviewedAt').reverse().limit(300).toArray()).map((r) => r.durationMs).sort((a, b) => a - b);
-  return recent.length < 20 ? 10 : Math.max(2, recent[Math.floor(recent.length / 2)] / 1000);
+  /** Answers on the busiest of the next two weeks' days for all exam decks together, and the daily limit. */
+  busiestAnswers: number;
+  answersPerDay: number;
 }
 
 export async function examStatus(deckId: string, now: number, database: ClankiDb = defaultDb): Promise<ExamStatus | null> {
@@ -378,15 +422,14 @@ export async function examStatus(deckId: string, now: number, database: ClankiDb
   const moment = examMoment(deck.examDate);
   const cards = await database.cards.where('deckId').equals(deckId).toArray();
   const newNormal = await getNewPerDay(database);
-  const dailyMinutes = await getSetting<number>('examDailyMinutes', DEFAULT_DAILY_MINUTES, database);
   const status: ExamStatus = {
     examDate: deck.examDate,
     daysLeft: daysUntil(now, moment),
     ifStoppedNow: recallIfStoppedNow(cards, moment),
     newNeeded: 0,
     newNormal,
-    busiestMinutes: 0,
-    dailyMinutes,
+    busiestAnswers: 0,
+    answersPerDay: await getAnswersPerDay(database),
   };
   if (activeExam(deck, now) === null) return status;
 
@@ -402,9 +445,6 @@ export async function examStatus(deckId: string, now: number, database: ClankiDb
     const fresh = deckCards.filter((c) => c.fsrs.state === State.New).length;
     newAnswersPerDay += 2 * Math.min(fresh, Math.max(newNormal, newCardsNeeded(fresh, exam, now)));
   }
-  const seconds = await secondsPerAnswer(database);
-  let busiest = 0;
-  for (let day = 0; day < 14; day++) busiest = Math.max(busiest, (load.get(day) ?? 0) + newAnswersPerDay);
-  status.busiestMinutes = Math.round((busiest * seconds) / 60);
+  for (let day = 0; day < 14; day++) status.busiestAnswers = Math.max(status.busiestAnswers, (load.get(day) ?? 0) + newAnswersPerDay);
   return status;
 }

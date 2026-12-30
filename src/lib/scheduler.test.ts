@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ClankiDb, libraryRunRank, saveLibraryRun, setNewPerDay, setSetting, topLibraryRuns, type Deck } from './db';
 import {
+  answersLeftToday,
   buildLibraryQueue,
   buildQueue,
   deckCounts,
@@ -15,7 +16,8 @@ import {
   splitBlocks,
   startOfStudyDay,
   State,
-  totalLeftToday,
+  todaysQueue,
+  totalToday,
   undoRate,
   nextStudyAt,
 } from './scheduler';
@@ -232,7 +234,7 @@ describe('library runs', () => {
       await createCard(b.id, `b${i}`, 'x', db);
     }
     const now = Date.now();
-    expect(await totalLeftToday(now, db)).toBe(20);
+    expect(await totalToday(now, db)).toEqual({ left: 20, waiting: 0 });
 
     const queue = await buildLibraryQueue(now, db);
     expect(queue).toHaveLength(10);
@@ -286,7 +288,7 @@ describe('library runs', () => {
   });
 });
 
-describe('library runs around exams', () => {
+describe('the daily limit and exams', () => {
   const now = new Date(2027, 1, 9, 13).getTime();
 
   /** A deck with `due` overdue review cards and `fresh` new ones. */
@@ -302,47 +304,86 @@ describe('library runs around exams', () => {
   }
   const share = (queue: { deckId: string }[], deck: Deck) => queue.filter((c) => c.deckId === deck.id).length;
 
-  // With no answer times yet an answer counts as 10 s, so 6 answers a minute.
-  it('draws from the decks in turn while the exam cards fit into the daily time', async () => {
-    await setSetting('examDailyMinutes', 40, db);
+  const answer = (deckId: string, reviewedAt: number, n: number) =>
+    db.reviews.bulkAdd(Array.from({ length: n }, (_, i) => ({ cardId: `x${i}`, deckId, rating: 3, reviewedAt: reviewedAt + i, durationMs: 1000, stateBefore: 2, scheduledDays: 1 })));
+
+  it('draws from the decks in turn while everything fits into the daily limit', async () => {
+    await setSetting('answersPerDay', 40, db);
     const later = await deckWith('later', '2027-02-24', 20);
     const sooner = await deckWith('sooner', '2027-02-11', 20);
     const queue = await buildLibraryQueue(now, db);
     expect([share(queue, later), share(queue, sooner)]).toEqual([6, 6]);
+    expect(await totalToday(now, db)).toEqual({ left: 40, waiting: 0 });
   });
 
-  it('takes the nearest exam first when they do not, new cards included, and other decks last', async () => {
-    await setSetting('examDailyMinutes', 5, db);
+  it('allows 70 answers a day by default, the nearest exam first and other decks last', async () => {
     const none = await deckWith('none', null, 20);
-    const later = await deckWith('later', '2027-02-24', 20);
+    const later = await deckWith('later', '2027-02-24', 60);
+    // 6 due cards and 4 new ones (two answers each) leave 56 answers.
     const sooner = await deckWith('sooner', '2027-02-11', 6, 4);
+    expect(await deckCounts(sooner.id, now, db)).toEqual({ due: 6, new: 4, total: 10, waiting: 0 });
+    expect(await deckCounts(later.id, now, db)).toEqual({ due: 56, new: 0, total: 60, waiting: 4 });
+    expect(await deckCounts(none.id, now, db)).toEqual({ due: 0, new: 0, total: 20, waiting: 20 });
+    expect(await totalToday(now, db)).toEqual({ left: 66, waiting: 24 });
+    expect(await todaysQueue(later.id, now, db)).toHaveLength(56);
+
     const queue = await buildLibraryQueue(now, db);
     expect(queue).toHaveLength(12);
     expect([share(queue, sooner), share(queue, later), share(queue, none)]).toEqual([10, 2, 0]);
   });
 
-  it('counts the time already spent on exam cards today', async () => {
-    await setSetting('examDailyMinutes', 8, db);
-    const later = await deckWith('later', '2027-02-24', 20);
-    const sooner = await deckWith('sooner', '2027-02-11', 20);
-    // 40 answers of 10 s are left: under 8 minutes.
-    expect(share(await buildLibraryQueue(now, db), later)).toBe(6);
-    const spent = (deckId: string, reviewedAt: number) =>
-      db.reviews.add({ cardId: 'x', deckId, rating: 3, reviewedAt, durationMs: 100_000, stateBefore: 2, scheduledDays: 1 });
-    // Yesterday's time and other decks' time don't count, today's does.
-    await spent(sooner.id, now - DAY);
-    await spent('other', now - MINUTE);
-    expect(share(await buildLibraryQueue(now, db), later)).toBe(6);
-    await spent(sooner.id, now - MINUTE);
-    expect(share(await buildLibraryQueue(now, db), later)).toBe(0);
-  });
-
-  it('ignores the daily time without an upcoming exam', async () => {
-    await setSetting('examDailyMinutes', 1, db);
+  it('shares the limit between decks without an exam', async () => {
+    await setSetting('answersPerDay', 10, db);
     const a = await deckWith('a', null, 20);
     const b = await deckWith('b', null, 20);
-    const queue = await buildLibraryQueue(now, db);
-    expect([share(queue, a), share(queue, b)]).toEqual([6, 6]);
+    expect((await deckCounts(a.id, now, db)).due).toBe(5);
+    expect((await deckCounts(b.id, now, db)).due).toBe(5);
+  });
+
+  it("counts today's answers in every deck, but not yesterday's", async () => {
+    await setSetting('answersPerDay', 30, db);
+    const deck = await deckWith('exam', '2027-02-11', 40);
+    await answer(deck.id, now - DAY, 25);
+    expect(await answersLeftToday(now, db)).toBe(30);
+    await answer(deck.id, now - 10 * MINUTE, 15);
+    await answer('other', now - 5 * MINUTE, 10);
+    expect(await answersLeftToday(now, db)).toBe(5);
+    expect(await deckCounts(deck.id, now, db)).toMatchObject({ due: 5, waiting: 35 });
+
+    await answer(deck.id, now - 2 * MINUTE, 10);
+    expect(await answersLeftToday(now, db)).toBe(0);
+    expect(await totalToday(now, db)).toEqual({ left: 0, waiting: 40 });
+    expect(await buildLibraryQueue(now, db)).toEqual([]);
+    // Past the limit on purpose ("Study anyway").
+    expect(await buildQueue(deck.id, now, db)).toHaveLength(40);
+    // The next day starts afresh.
+    expect((await totalToday(now + DAY, db)).left).toBe(30);
+  });
+
+  it('still finishes cards in learning steps once the limit is used up', async () => {
+    await setSetting('answersPerDay', 10, db);
+    const deck = await deckWith('exam', '2027-02-11', 20, 1);
+    const fresh = (await db.cards.toArray()).find((c) => c.fsrs.state === State.New)!;
+    await rate(fresh, Rating.Good, 1000, now - 15 * MINUTE, db);
+    // One answer given, one kept for the started card, eight for others.
+    expect((await todaysQueue(deck.id, now, db)).length).toBe(9);
+    await answer(deck.id, now - MINUTE, 20);
+    expect((await todaysQueue(deck.id, now, db)).map((c) => c.id)).toEqual([fresh.id]);
+  });
+
+  it('drops the last cards of a session when wrong answers use up the limit', async () => {
+    const deck = await deckWith('exam', '2027-02-11', 4, 1);
+    const session = new Session(await buildQueue(deck.id, now, db));
+    const first = session.next(now)!;
+    // Three due cards and a new one are left; the wrong card comes back and needs an answer too.
+    session.answered(await rate(first, Rating.Again, 1000, now, db), now);
+    session.limitTo(6);
+    expect(session.remaining).toBe(5);
+    session.limitTo(5);
+    expect(session.remaining).toBe(4);
+    session.limitTo(0);
+    expect(session.remaining).toBe(1);
+    expect(session.next(now)?.id).toBe(first.id);
   });
 
   it('pauses a deck from the day after its exam until the date is removed or moved', async () => {
@@ -351,8 +392,8 @@ describe('library runs around exams', () => {
     const examEvening = new Date(2027, 1, 8, 20).getTime();
     expect((await deckCounts(deck.id, examEvening, db)).due).toBe(5);
 
-    expect(await deckCounts(deck.id, now, db)).toEqual({ due: 0, new: 0, total: 10 });
-    expect(await totalLeftToday(now, db)).toBe(3);
+    expect(await deckCounts(deck.id, now, db)).toEqual({ due: 0, new: 0, total: 10, waiting: 0 });
+    expect(await totalToday(now, db)).toEqual({ left: 3, waiting: 0 });
     expect((await buildLibraryQueue(now, db)).every((c) => c.deckId === other.id)).toBe(true);
 
     // A retake: planned for the new date.
@@ -361,6 +402,6 @@ describe('library runs around exams', () => {
     // Resumed: back to normal scheduling.
     await db.decks.update(deck.id, { examDate: '2027-02-08' });
     await setExamDate(deck.id, null, now, db);
-    expect(await deckCounts(deck.id, now, db)).toEqual({ due: 5, new: 5, total: 10 });
+    expect(await deckCounts(deck.id, now, db)).toEqual({ due: 5, new: 5, total: 10, waiting: 0 });
   });
 });

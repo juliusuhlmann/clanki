@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { db, type Card } from '../lib/db';
-  import { buildQueue, formatInterval, libraryRunSize, nextStudyAt, previewIntervals, rate, Rating, Session, totalLeftToday, undoRate, type Grade } from '../lib/scheduler';
+  import { answersLeftToday, buildQueue, deckCounts, formatInterval, libraryRunSize, nextStudyAt, previewIntervals, rate, Rating, Session, todaysQueue, totalToday, undoRate, type Grade } from '../lib/scheduler';
   import { href } from '../lib/router.svelte';
   import { updateCard } from '../lib/store';
   import StudyCard from '../components/StudyCard.svelte';
@@ -10,7 +10,8 @@
   import UndoChip from '../components/UndoChip.svelte';
 
   // Plain study of one deck. Library runs (with the runner game) start from the home screen.
-  let { deckId }: { deckId: string } = $props();
+  // `all` goes on past the daily answer limit.
+  let { deckId, all = false }: { deckId: string; all?: boolean } = $props();
 
   let deckName = $state('');
   let session: Session | null = null;
@@ -25,7 +26,7 @@
   let answers = $state<{ cardId: string; grade: Grade; durationMs: number }[]>([]);
   const reviewedCount = $derived(answers.length);
   /** Filled in once the session is over. */
-  let after = $state<{ nextAt: number | null; leftElsewhere: number } | null>(null);
+  let after = $state<{ nextAt: number | null; leftElsewhere: number; waiting: number } | null>(null);
   /** The last answer, so it can be taken back. */
   let last = $state.raw<{ before: Card; reviewedAt: number; session: ReturnType<Session['snapshot']> } | null>(null);
 
@@ -34,7 +35,7 @@
 
   onMount(async () => {
     deckName = (await db.decks.get(deckId))?.name ?? '';
-    session = new Session(await buildQueue(deckId, Date.now()));
+    session = new Session(await (all ? buildQueue : todaysQueue)(deckId, Date.now()));
     loading = false;
     showNext();
     if (!current) await summarize();
@@ -42,8 +43,8 @@
 
   async function summarize() {
     const now = Date.now();
-    const [nextAt, leftElsewhere] = await Promise.all([nextStudyAt(deckId, now), totalLeftToday(now)]);
-    after = { nextAt, leftElsewhere };
+    const [nextAt, today, counts] = await Promise.all([nextStudyAt(deckId, now), totalToday(now), deckCounts(deckId, now)]);
+    after = { nextAt, leftElsewhere: today.left - counts.due - counts.new, waiting: counts.waiting };
   }
 
   const cardsSeen = $derived(new Set(answers.map((a) => a.cardId)).size);
@@ -81,6 +82,7 @@
       // A plain copy: $state proxies can't be stored in IndexedDB.
       last = { before: $state.snapshot(current), reviewedAt: now, session: session.snapshot() };
       session.answered(updated, now);
+      if (!all) session.limitTo(await answersLeftToday(now));
       answers.push({ cardId: updated.id, grade, durationMs });
       showNext();
       if (!current) await summarize();
@@ -164,7 +166,9 @@
       {/if}
       {#if after}
         <p class="muted">
-          {#if after.nextAt !== null}
+          {#if after.waiting > 0}
+            {after.waiting} more card{after.waiting === 1 ? '' : 's'} of this deck can wait: your daily limit is used up.
+          {:else if after.nextAt !== null}
             This deck is due again {whenLabel(after.nextAt)}.
           {:else if reviewedCount === 0}
             This deck has no cards yet.

@@ -3,9 +3,9 @@ import type { Card, Deck } from './db';
 import { scheduler, studyDayStart, startOfStudyDay, toFsrsCard } from './fsrs';
 
 // Exam mode: a deck with an exam date is scheduled to reach TARGET recall on exam day, instead of
-// FSRS's steady 90%. FSRS still models memory (stability, recall over time); only *when* a card
+// FSRS's steady 90% whenever a card comes due. FSRS still models memory (stability, recall over time); only *when* a card
 // comes back changes:
-// - Cards may dip to a floor that rises from 80% to 90% as the exam nears (cheap, effective reviews).
+// - Cards may dip to a floor that rises from 75% to 85% as the exam nears (cheap, effective reviews).
 // - Every card that wouldn't make TARGET on its own gets one last review in the final window
 //   (8 to 2 days before), placed as late as safe and spread over the window's days.
 // - The day before the exam stays free, except for cards that need relearning.
@@ -13,10 +13,10 @@ import { scheduler, studyDayStart, startOfStudyDay, toFsrsCard } from './fsrs';
 // - From the day after the exam the deck is paused, until its exam date is removed or changed.
 
 /** Recall every card should have on exam day. */
-export const TARGET = 0.95;
+export const TARGET = 0.9;
 /** Recall a card may drop to before a review: FLOOR_LOW early on, rising to FLOOR_HIGH at the final window. */
-export const FLOOR_LOW = 0.8;
-export const FLOOR_HIGH = 0.9;
+export const FLOOR_LOW = 0.75;
+export const FLOOR_HIGH = 0.85;
 /** Days over which the floor rises, ending at the final window. */
 const FLOOR_RAMP_DAYS = 30;
 /** All new cards are learned by this many days before the exam. */
@@ -26,8 +26,6 @@ export const FINAL_FIRST = 8;
 export const FINAL_LAST = 2;
 /** Recall is predicted for this hour of the exam day (only the date is known; morning is the safe side). */
 const EXAM_HOUR = 8;
-/** Default daily time for all exam decks together, in minutes (Settings). */
-export const DEFAULT_DAILY_MINUTES = 40;
 
 const DAY = 86_400_000;
 

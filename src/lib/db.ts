@@ -143,6 +143,13 @@ export async function setNewPerDay(value: number, database: ClankiDb = db): Prom
   await database.settings.put({ key: 'newPerDay', value });
 }
 
+export const DEFAULT_ANSWERS_PER_DAY = 70;
+
+/** Most answers a day over all decks together (Settings); what doesn't fit waits (scheduler.ts, `dayPlan`). */
+export async function getAnswersPerDay(database: ClankiDb = db): Promise<number> {
+  return getSetting<number>('answersPerDay', DEFAULT_ANSWERS_PER_DAY, database);
+}
+
 export async function getSetting<T extends number | boolean | string>(
   key: string,
   fallback: T,

@@ -43,15 +43,15 @@ describe('exam rules', () => {
     expect(new Date(examMoment('2026-11-20')).toString()).toContain('Nov 20 2026 08:00');
   });
 
-  it('lets cards dip to 80% far from the exam, rising to 90% at the final window', () => {
+  it('lets cards dip to 75% far from the exam, rising to 85% at the final window', () => {
     const exam = examMoment(dateIn(now, 100));
-    expect(floorAt(now, exam)).toBe(0.8);
-    expect(floorAt(exam - (FINAL_FIRST + 15) * DAY, exam)).toBeCloseTo(0.85, 5);
-    expect(floorAt(exam - FINAL_FIRST * DAY, exam)).toBe(0.9);
-    expect(floorAt(exam - DAY, exam)).toBe(0.9);
+    expect(floorAt(now, exam)).toBe(0.75);
+    expect(floorAt(exam - (FINAL_FIRST + 15) * DAY, exam)).toBeCloseTo(0.8, 5);
+    expect(floorAt(exam - FINAL_FIRST * DAY, exam)).toBe(0.85);
+    expect(floorAt(exam - DAY, exam)).toBe(0.85);
   });
 
-  it('leaves a card alone that will be at 95% on exam day anyway', () => {
+  it('leaves a card alone that will be at the target on exam day anyway', () => {
     const exam = examMoment(dateIn(now, 5));
     const card = reviewed(200, now);
     expect(recallAt(card, exam)).toBeGreaterThan(TARGET);
@@ -63,7 +63,7 @@ describe('exam rules', () => {
     const card = reviewed(10, now);
     const due = planExamDue(card, exam, now, 1)!;
     const day = daysUntil(now, due);
-    // Later than plain FSRS (10 days, at 90%), as the floor is 80% this far out.
+    // Later than plain FSRS (10 days, at 90%), as the floor is 75% this far out.
     expect(day).toBeGreaterThan(10);
     expect(recallAt(card, due)).toBeGreaterThanOrEqual(floorAt(due, exam) - 1e-9);
     expect(recallAt(card, studyDayStart(now, day + 1))).toBeLessThan(floorAt(studyDayStart(now, day + 1), exam));
@@ -88,7 +88,7 @@ describe('exam rules', () => {
     expect(daysUntil(now, planExamDue(card, exam, now, 1, later)!)).toBe(floorDay);
   });
 
-  it('places the last review in the final window so that a Good answer reaches 95%', () => {
+  it('places the last review in the final window so that a Good answer reaches the target', () => {
     const exam = examMoment(dateIn(now, 25));
     const card = reviewed(20, now);
     expect(recallAt(card, exam)).toBeLessThan(TARGET);
@@ -138,7 +138,7 @@ describe('a semester in exam mode', () => {
     await db.delete();
   });
 
-  it('gets every card to 95% on exam day, with all cards learned in time and the day before free', async () => {
+  it('gets every card to the target on exam day, with all cards learned in time and the day before free', async () => {
     const start = new Date(2026, 9, 6, 13).getTime();
     const examDays = 45;
     // 2 new cards a day would take 60 days for 120 cards: the exam pace has to step in.

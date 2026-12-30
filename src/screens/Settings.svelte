@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getNewPerDay, getSetting, setNewPerDay, setSetting } from '../lib/db';
-  import { DEFAULT_DAILY_MINUTES } from '../lib/exam';
+  import { getAnswersPerDay, getNewPerDay, setNewPerDay, setSetting } from '../lib/db';
   import { RUN_SECONDS } from '../game/reward';
   import { exportData, backupFileName, parseBackup, planImport, applyImport, type ImportPlan } from '../lib/backup';
   import { href } from '../lib/router.svelte';
@@ -23,7 +22,7 @@
   onMount(() => {
     void (async () => {
       newPerDay = await getNewPerDay();
-      dailyMinutes = await getSetting<number>('examDailyMinutes', DEFAULT_DAILY_MINUTES);
+      answersPerDay = await getAnswersPerDay();
       persisted = (await navigator.storage?.persisted?.()) ?? null;
       await refreshStatus();
     })();
@@ -63,12 +62,12 @@
     await refreshStatus();
   }
 
-  let dailyMinutes = $state<number | null>(null);
+  let answersPerDay = $state<number | null>(null);
 
-  async function saveDailyMinutes() {
-    if (dailyMinutes === null || !Number.isFinite(dailyMinutes)) return;
-    dailyMinutes = Math.max(5, Math.min(600, Math.round(dailyMinutes)));
-    await setSetting('examDailyMinutes', dailyMinutes);
+  async function saveAnswersPerDay() {
+    if (answersPerDay === null || !Number.isFinite(answersPerDay)) return;
+    answersPerDay = Math.max(10, Math.min(999, Math.round(answersPerDay)));
+    await setSetting('answersPerDay', answersPerDay);
   }
 
   async function saveNewPerDay() {
@@ -138,10 +137,10 @@
   </label>
   <label class="setting">
     <span class="label">
-      Daily time for exams
-      <span class="hint">Minutes a day for all decks with an exam date; when a day needs more, library runs take the nearest exam first.</span>
+      Answers per day
+      <span class="hint">The limit for all decks together, set on this device only. When a day needs more, the nearest exam goes first and the rest waits.</span>
     </span>
-    <input type="number" min="5" max="600" inputmode="numeric" bind:value={dailyMinutes} onchange={saveDailyMinutes} />
+    <input type="number" min="10" max="999" inputmode="numeric" bind:value={answersPerDay} onchange={saveAnswersPerDay} />
   </label>
 </section>
 

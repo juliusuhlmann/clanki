@@ -54,8 +54,8 @@
       <Deck deckId={router.route.deckId} />
     {/key}
   {:else if router.route.name === 'review'}
-    {#key router.route.deckId}
-      <Review deckId={router.route.deckId} />
+    {#key `${router.route.deckId}/${router.route.all}`}
+      <Review deckId={router.route.deckId} all={router.route.all} />
     {/key}
   {:else if router.route.name === 'settings'}
     <Settings />
