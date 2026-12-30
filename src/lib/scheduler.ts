@@ -4,6 +4,7 @@ import {
   daysUntil,
   DEFAULT_DAILY_MINUTES,
   examMoment,
+  examOver,
   newCardsNeeded,
   normalDue,
   planExamDue,
@@ -183,12 +184,14 @@ export async function buildQueue(deckId: string, now: number, database: ClankiDb
   return [...due, ...fresh];
 }
 
+/** What a deck has to study today; nothing while it's paused after its exam (`examOver`). */
 export async function deckCounts(
   deckId: string,
   now: number,
   database: ClankiDb = defaultDb,
 ): Promise<{ due: number; new: number; total: number }> {
   const cards = await database.cards.where('deckId').equals(deckId).toArray();
+  if (examOver(await database.decks.get(deckId), now)) return { due: 0, new: 0, total: cards.length };
   const due = cards.filter((c) => c.fsrs.state !== State.New && c.due <= now).length;
   const totalNew = cards.filter((c) => c.fsrs.state === State.New).length;
   const remainingNew = await remainingNewToday(deckId, cards, now, database);
@@ -300,27 +303,50 @@ function takeInTurn(lists: Card[][], limit: number): Card[] {
 }
 
 /**
- * The cards for one library run, drawn from all decks in turn so no deck takes over:
- * due cards first, then new cards (each deck's limit still applies). Within a deck both
- * are picked at random, and the run is shuffled so the decks mix.
+ * Whether today's cards of the decks with an upcoming exam take longer than the daily time for
+ * exams (Settings). Time already spent on them today counts, so the answer holds as the day goes on.
+ */
+async function examDayTooFull(perDeck: { deck: Deck; due: Card[]; fresh: Card[] }[], now: number, database: ClankiDb): Promise<boolean> {
+  const examDecks = perDeck.filter((d) => activeExam(d.deck, now) !== null);
+  if (!examDecks.length) return false;
+  const ids = new Set(examDecks.map((d) => d.deck.id));
+  const today = await database.reviews.where('reviewedAt').aboveOrEqual(startOfStudyDay(now)).toArray();
+  const spentMs = today.reduce((sum, r) => sum + (ids.has(r.deckId) ? r.durationMs : 0), 0);
+  // A new card takes about two answers.
+  const answers = examDecks.reduce((sum, d) => sum + d.due.length + 2 * d.fresh.length, 0);
+  const dailyMinutes = await getSetting<number>('examDailyMinutes', DEFAULT_DAILY_MINUTES, database);
+  return spentMs / 1000 + answers * (await secondsPerAnswer(database)) > dailyMinutes * 60;
+}
+
+/**
+ * The cards for one library run. Normally drawn from all decks in turn so no deck takes over:
+ * due cards first, then new cards (each deck's limit still applies). On a day with more exam cards
+ * than fit into the daily time, the deck with the nearest exam goes first instead (its due cards,
+ * then its new ones), then the next exam's, and decks without an upcoming exam last. Decks whose
+ * exam is over are left out. Within a deck cards are picked at random, and the run is shuffled.
  */
 export async function buildLibraryQueue(
   now: number,
   database: ClankiDb = defaultDb,
   rng: () => number = Math.random,
 ): Promise<Card[]> {
-  const decks = shuffled(await database.decks.toArray(), rng);
+  const decks = shuffled((await database.decks.toArray()).filter((d) => !examOver(d, now)), rng);
   const perDeck = await Promise.all(
     decks.map(async (d) => {
       const cards = await database.cards.where('deckId').equals(d.id).toArray();
       const due = cards.filter((c) => c.fsrs.state !== State.New && c.due <= now);
       const remainingNew = await remainingNewToday(d.id, cards, now, database);
       const fresh = shuffled(cards.filter((c) => c.fsrs.state === State.New), rng).slice(0, remainingNew);
-      return { due: shuffled(due, rng), fresh };
+      return { deck: d, due: shuffled(due, rng), fresh };
     }),
   );
   const left = perDeck.reduce((sum, d) => sum + d.due.length + d.fresh.length, 0);
   const size = libraryRunSize(left);
+  if (await examDayTooFull(perDeck, now, database)) {
+    const examAt = (d: Deck) => activeExam(d, now) ?? Number.MAX_SAFE_INTEGER;
+    const byExam = [...perDeck].sort((a, b) => examAt(a.deck) - examAt(b.deck));
+    return shuffled(byExam.flatMap((d) => [...d.due, ...d.fresh]).slice(0, size), rng);
+  }
   const due = takeInTurn(perDeck.map((d) => d.due), size);
   const fresh = takeInTurn(perDeck.map((d) => d.fresh), size - due.length);
   return shuffled([...due, ...fresh], rng);

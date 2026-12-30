@@ -178,7 +178,7 @@
           </p>
         </div>
         <button class="btn ghost small" onclick={() => startEditExam($exam.examDate)}>Change</button>
-        <button class="btn ghost small" onclick={clearExam}>Remove</button>
+        <button class="btn ghost small" onclick={clearExam}>{$exam.daysLeft < 0 ? 'Resume' : 'Remove'}</button>
       </div>
       {#if $exam.daysLeft >= 0}
         <ul class="exam-facts">
@@ -193,12 +193,12 @@
           {#if $exam.busiestMinutes > $exam.dailyMinutes}
             <li class="warn">
               Busiest day of the next two weeks: about {$exam.busiestMinutes} min across your exams, more than your
-              {$exam.dailyMinutes} min a day.
+              {$exam.dailyMinutes} min a day. On such days library runs take the nearest exam first.
             </li>
           {/if}
         </ul>
       {:else}
-        <p class="muted small">The exam is over, so this deck is back to normal scheduling.</p>
+        <p class="muted small">The exam is over, so this deck is paused. Resume it to keep the cards in long-term memory, or change the date for a retake.</p>
       {/if}
     {:else}
       <div class="exam-head">

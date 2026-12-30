@@ -2,7 +2,7 @@
   import { liveQuery } from 'dexie';
   import { db, topLibraryRuns } from '../lib/db';
   import { deckCounts, libraryRunSize } from '../lib/scheduler';
-  import { activeExam } from '../lib/exam';
+  import { activeExam, examOver } from '../lib/exam';
   import { liveQueryNow } from '../lib/liveNow';
   import { createDeck, renameDeck, deleteDeck } from '../lib/store';
   import { href } from '../lib/router.svelte';
@@ -105,6 +105,7 @@
               {#if counts.new}<span class="pill new">{counts.new} new</span>{/if}
               <span>{counts.total} card{counts.total === 1 ? '' : 's'}</span>
               {#if activeExam(deck, Date.now()) !== null}<span>· exam {examLabel(deck.examDate!)}</span>{/if}
+              {#if examOver(deck, Date.now())}<span>· paused, exam over</span>{/if}
             </span>
           </a>
           {#if counts.due + counts.new > 0}

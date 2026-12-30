@@ -10,7 +10,7 @@ import { scheduler, studyDayStart, startOfStudyDay, toFsrsCard } from './fsrs';
 //   (8 to 2 days before), placed as late as safe and spread over the window's days.
 // - The day before the exam stays free, except for cards that need relearning.
 // - New cards are paced so everything is learned 10 days before the exam.
-// - Once the exam is over, the deck is back to normal scheduling.
+// - From the day after the exam the deck is paused, until its exam date is removed or changed.
 
 /** Recall every card should have on exam day. */
 export const TARGET = 0.95;
@@ -42,6 +42,14 @@ export function activeExam(deck: Pick<Deck, 'examDate'> | undefined, now: number
   if (!deck?.examDate) return null;
   const t = examMoment(deck.examDate);
   return now < t ? t : null;
+}
+
+/**
+ * Whether the deck's exam was on an earlier day. The deck is then paused: nothing to study today
+ * and left out of library runs, so it doesn't take time from the exams still ahead.
+ */
+export function examOver(deck: Pick<Deck, 'examDate'> | undefined, now: number): boolean {
+  return !!deck?.examDate && daysUntil(now, examMoment(deck.examDate)) < 0;
 }
 
 /** Study days from the day of `now` to the day of `t` (0 = today). */

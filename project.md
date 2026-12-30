@@ -48,7 +48,7 @@ Library run (step 4), in `src/game/` + `src/components/RunnerGame.svelte`:
 - Start screen: no buttons over the corridor. A caption ("Run 1 of 2 · 30 s" / "Test run · 30 s"), a large serif "Ready?" with a lantern glow and the controls sit in the dark far end of the corridor; "Tap anywhere to fly" breathes, the whole screen (or Space/Enter) starts, and a small "Skip" chip sits in the top-right corner (also Esc)
 
 Library run flow (`src/screens/LibraryRun.svelte`, `#/library`, started from the firefly tile on the home screen):
-- Cards come from all decks (`buildLibraryQueue`): due cards first, then new ones within each deck's daily limit, shuffled
+- Cards come from all decks (`buildLibraryQueue`): due cards first, then new ones within each deck's daily limit, shuffled. On a day with too many exam cards the nearest exam goes first, and decks whose exam is over are left out (see "Scheduling and exam mode")
 - Size from the cards left today, n: all of them if n < 18, half (rounded up) if 18 ≤ n < 24, otherwise 12 (`libraryRunSize`)
 - Three blocks as even as possible (`splitBlocks`, e.g. 4/4/4) with a runner run after the first two: cards → run → cards → run → cards. After each run its score shows for 1.8s (an emptying bar) and then the cards come back on their own; tap or Enter continues sooner
 - Only cards answered "Nope" come back within a library run (2-minute learn-ahead), so the blocks stay even; longer learning steps wait for a later session
@@ -70,7 +70,9 @@ Normal scheduling: FSRS (ts-fsrs, `src/lib/fsrs.ts` + `scheduler.ts`) aiming for
 - **Day before the exam** stays free (time for old exams and exercise sheets), except for cards answered wrongly late on
 - **New cards**: the normal daily limit, raised only if needed so everything is learned 10 days before the exam (`newPerDayFor`); the deck shows a warning when that happens
 - **Daily time** for all exam decks together (Settings, default 40 min, using your median answer time from the review log): a warning on the deck when the next two weeks' busiest day needs more; nothing is skipped
-- Setting, changing or removing the date re-plans the deck's reviewed cards (`setExamDate`); after the exam the deck is back to normal scheduling
+- **Nearest exam first**: when today's cards of the exam decks (time already spent on them today included, a new card as two answers) need more than the daily time, a library run fills up deck by deck in exam order (due, then new) instead of drawing from all decks in turn; decks without an upcoming exam come last. Studying a single deck is unaffected
+- Setting, changing or removing the date re-plans the deck's reviewed cards (`setExamDate`)
+- **After the exam** (`examOver`, from the next study day, as only the date is known) the deck is paused: no cards today, not in library runs. "Resume" on the deck removes the date and brings back normal scheduling; a new date (retake) plans for that instead
 - The deck shows "If you stopped now: X% on exam day" (average predicted recall, new cards as 0)
 - `exam.test.ts` simulates a 45-day semester answering everything due with Good: every card ends ≥95% (96% in practice) with the same number of answers plain FSRS needs for a ~91% minimum, everything is learned 10 days ahead, no day needs more than twice the average, and the day before the exam is free
 

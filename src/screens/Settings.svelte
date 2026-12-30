@@ -139,7 +139,7 @@
   <label class="setting">
     <span class="label">
       Daily time for exams
-      <span class="hint">Minutes a day for all decks with an exam date; you're warned when the plan needs more.</span>
+      <span class="hint">Minutes a day for all decks with an exam date; when a day needs more, library runs take the nearest exam first.</span>
     </span>
     <input type="number" min="5" max="600" inputmode="numeric" bind:value={dailyMinutes} onchange={saveDailyMinutes} />
   </label>

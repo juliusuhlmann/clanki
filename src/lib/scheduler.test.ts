@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ClankiDb, libraryRunRank, saveLibraryRun, setNewPerDay, topLibraryRuns } from './db';
+import { ClankiDb, libraryRunRank, saveLibraryRun, setNewPerDay, setSetting, topLibraryRuns, type Deck } from './db';
 import {
   buildLibraryQueue,
   buildQueue,
+  deckCounts,
   formatInterval,
   LIBRARY_LEARN_AHEAD_MS,
   libraryRunSize,
@@ -10,6 +11,7 @@ import {
   Rating,
   retrievability,
   Session,
+  setExamDate,
   splitBlocks,
   startOfStudyDay,
   State,
@@ -281,5 +283,84 @@ describe('library runs', () => {
     expect((await topLibraryRuns(10, db)).map((r) => r.letters)).toEqual([35, 20, 20]);
     expect(await libraryRunRank(first, db)).toEqual({ rank: 2, of: 3 });
     expect(await libraryRunRank(tie, db)).toEqual({ rank: 3, of: 3 });
+  });
+});
+
+describe('library runs around exams', () => {
+  const now = new Date(2027, 1, 9, 13).getTime();
+
+  /** A deck with `due` overdue review cards and `fresh` new ones. */
+  async function deckWith(name: string, examDate: string | null, due: number, fresh = 0): Promise<Deck> {
+    const deck = await createDeck(name, db);
+    for (let i = 0; i < due + fresh; i++) {
+      const c = await createCard(deck.id, `${name}${i}`, 'x', db);
+      if (i < due) await db.cards.update(c.id, { due: now - DAY, fsrs: { ...c.fsrs, state: State.Review, stability: 5, difficulty: 5, reps: 2, last_review: now - 6 * DAY } });
+    }
+    // Set directly: setExamDate would re-plan the due dates.
+    if (examDate) await db.decks.update(deck.id, { examDate });
+    return deck;
+  }
+  const share = (queue: { deckId: string }[], deck: Deck) => queue.filter((c) => c.deckId === deck.id).length;
+
+  // With no answer times yet an answer counts as 10 s, so 6 answers a minute.
+  it('draws from the decks in turn while the exam cards fit into the daily time', async () => {
+    await setSetting('examDailyMinutes', 40, db);
+    const later = await deckWith('later', '2027-02-24', 20);
+    const sooner = await deckWith('sooner', '2027-02-11', 20);
+    const queue = await buildLibraryQueue(now, db);
+    expect([share(queue, later), share(queue, sooner)]).toEqual([6, 6]);
+  });
+
+  it('takes the nearest exam first when they do not, new cards included, and other decks last', async () => {
+    await setSetting('examDailyMinutes', 5, db);
+    const none = await deckWith('none', null, 20);
+    const later = await deckWith('later', '2027-02-24', 20);
+    const sooner = await deckWith('sooner', '2027-02-11', 6, 4);
+    const queue = await buildLibraryQueue(now, db);
+    expect(queue).toHaveLength(12);
+    expect([share(queue, sooner), share(queue, later), share(queue, none)]).toEqual([10, 2, 0]);
+  });
+
+  it('counts the time already spent on exam cards today', async () => {
+    await setSetting('examDailyMinutes', 8, db);
+    const later = await deckWith('later', '2027-02-24', 20);
+    const sooner = await deckWith('sooner', '2027-02-11', 20);
+    // 40 answers of 10 s are left: under 8 minutes.
+    expect(share(await buildLibraryQueue(now, db), later)).toBe(6);
+    const spent = (deckId: string, reviewedAt: number) =>
+      db.reviews.add({ cardId: 'x', deckId, rating: 3, reviewedAt, durationMs: 100_000, stateBefore: 2, scheduledDays: 1 });
+    // Yesterday's time and other decks' time don't count, today's does.
+    await spent(sooner.id, now - DAY);
+    await spent('other', now - MINUTE);
+    expect(share(await buildLibraryQueue(now, db), later)).toBe(6);
+    await spent(sooner.id, now - MINUTE);
+    expect(share(await buildLibraryQueue(now, db), later)).toBe(0);
+  });
+
+  it('ignores the daily time without an upcoming exam', async () => {
+    await setSetting('examDailyMinutes', 1, db);
+    const a = await deckWith('a', null, 20);
+    const b = await deckWith('b', null, 20);
+    const queue = await buildLibraryQueue(now, db);
+    expect([share(queue, a), share(queue, b)]).toEqual([6, 6]);
+  });
+
+  it('pauses a deck from the day after its exam until the date is removed or moved', async () => {
+    const deck = await deckWith('done', '2027-02-08', 5, 5);
+    const other = await deckWith('other', '2027-02-24', 3);
+    const examEvening = new Date(2027, 1, 8, 20).getTime();
+    expect((await deckCounts(deck.id, examEvening, db)).due).toBe(5);
+
+    expect(await deckCounts(deck.id, now, db)).toEqual({ due: 0, new: 0, total: 10 });
+    expect(await totalLeftToday(now, db)).toBe(3);
+    expect((await buildLibraryQueue(now, db)).every((c) => c.deckId === other.id)).toBe(true);
+
+    // A retake: planned for the new date.
+    await setExamDate(deck.id, '2027-04-01', now, db);
+    expect((await deckCounts(deck.id, now, db)).new).toBe(5);
+    // Resumed: back to normal scheduling.
+    await db.decks.update(deck.id, { examDate: '2027-02-08' });
+    await setExamDate(deck.id, null, now, db);
+    expect(await deckCounts(deck.id, now, db)).toEqual({ due: 5, new: 5, total: 10 });
   });
 });
